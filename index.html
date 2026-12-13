@@ -400,10 +400,24 @@
         // Sens réel du flux d'air = provenance + 180°
         const flowDeg = (pt.windDir + 180) % 360;
         const icon = L.divIcon({
-          className: '',
-          html: `<div style="transform: rotate(${flowDeg}deg); color:${wind.color}; font-size:20px; text-shadow:0 0 3px #fff;">↑</div>`,
-          iconSize: [34, 34],
-          iconAnchor: [17, 17]
+          className: 'wind-arrow-marker',
+          html: `
+            <div style="
+              width: 44px;
+              height: 44px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              transform: rotate(${flowDeg}deg);
+              filter: drop-shadow(0 0 3px #ffffff) drop-shadow(0 0 1px #000000);
+            ">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="${wind.color}" stroke="#ffffff" stroke-width="1.5">
+                <path d="M12 2L19 16H14V22H10V16H5L12 2Z" />
+              </svg>
+            </div>
+          `,
+          iconSize: [44, 44],
+          iconAnchor: [22, 22]
         });
         const marker = L.marker([pt.lat, pt.lon], { icon }).addTo(routeLayerGroup);
         marker.on('click', () => selectPoint(idx));
