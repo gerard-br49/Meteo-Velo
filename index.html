@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Météo Itinéraire GPX — Vélo de Route</title>
+
+  <!-- Leaflet (Carte OpenStreetMap) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Chart.js (Graphique météo) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #0f766e;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.35rem;
+    }
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+      align-items: end;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    input, button {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      font-size: 0.92rem;
+      background: #fff;
+    }
+    button {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.92; }
+    .status {
+      margin-top: 10px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      min-height: 20px;
+    }
+    .summary-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.92rem;
+      margin-bottom: 10px;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      font-weight: 600;
+      font-size: 0.85rem;
+    }
+    #map {
+      height: 380px;
+      width: 100%;
+      border-radius: 10px;
+    }
+    .chart-box {
+      position: relative;
+      height: 300px;
+      width: 100%;
+    }
+    .wind-arrow {
+      display: inline-block;
+      font-weight: bold;
+      font-size: 1.1rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Météo sur itinéraire GPX — Vélo de route</h1>
+      <p class="subtitle">Importez un fichier .gpx, choisissez votre départ et votre vitesse moyenne sur le plat.</p>
+
+      <div class="controls">
+        <label>
+          Fichier GPX
+          <input type="file" id="gpxFile" accept=".gpx,application/gpx+xml,text/xml" />
+        </label>
+        <label>
+          Date et heure de départ
+          <input type="datetime-local" id="startDateTime" />
+        </label>
+        <label>
+          Vitesse moyenne sur plat (km/h)
+          <input type="number" id="avgSpeed" value="26" min="8" max="50" step="0.5" />
+        </label>
+        <button id="analyzeBtn" type="button">Calculer la météo</button>
+      </div>
+      <div class="status" id="status"></div>
+    </div>
+
+    <div class="card" id="resultCard" style="display:none;">
+      <div class="summary-bar">
+        <strong id="selectedPointTitle">Point sélectionné</strong>
+        <div class="badges" id="selectedPointBadges"></div>
+      </div>
+      <div id="map"></div>
+    </div>
+
+    <div class="card" id="chartCard" style="display:none;">
+      <div class="chart-box">
+        <canvas id="weatherChart"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let map, routeLayerGroup, highlightMarker, weatherChart;
+    let routeData = [];
+    let lastGpxText = null;
+
+    // Pré-remplir la date/heure actuelle arrondie à l'heure suivante
+    const now = new Date();
+    now.setMinutes(0, 0, 0);
+    now.setHours(now.getHours() + 1);
+    const pad = (n) => String(n).padStart(2, '0');
+    document.getElementById('startDateTime').value =
+      `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:00`;
+
+    document.getElementById('gpxFile').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      lastGpxText = await file.text();
+      setStatus(`Fichier chargé : ${file.name}. Cliquez sur "Calculer la météo".`);
+      if (document.getElementById('startDateTime').value) {
+        runAnalysis();
+      }
+    });
+
+    document.getElementById('analyzeBtn').addEventListener('click', runAnalysis);
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = msg;
+    }
+
+    function toRad(deg) {
+      return (deg * Math.PI) / 180;
+    }
+
+    function toDeg(rad) {
+      return (rad * 180) / Math.PI;
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function bearingDeg(lat1, lon1, lat2, lon2) {
+      const dLon = toRad(lon2 - lon1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x =
+        Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+        Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    // Vent relatif par rapport au cap du cycliste
+    // windFromDeg = direction d'où vient le vent (météo)
+    function classifyWind(windFromDeg, routeBearingDeg) {
+      const rel = Math.cos(toRad(windFromDeg - routeBearingDeg));
+      if (rel > 0.5) return { label: 'Vent de face', color: '#dc2626' };
+      if (rel < -0.5) return { label: 'Vent de dos', color: '#16a34a' };
+      return { label: 'Vent latéral', color: '#d97706' };
+    }
+
+    function parseGpxSampled(gpxXmlText, startDate, flatSpeedKmh) {
+      const xml = new DOMParser().parseFromString(gpxXmlText, 'text/xml');
+      const nodes = [...xml.querySelectorAll('trkpt, rtept')];
+      const raw = nodes
+        .map((pt) => {
+          const lat = parseFloat(pt.getAttribute('lat'));
+          const lon = parseFloat(pt.getAttribute('lon'));
+          const eleNode = pt.querySelector('ele');
+          const ele = eleNode ? parseFloat(eleNode.textContent) : null;
+          return { lat, lon, ele: Number.isFinite(ele) ? ele : 0 };
+        })
+        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+
+      if (raw.length < 2) return [];
+
+      // Calcul distance totale pour adapter le pas d'échantillonnage (~35 points max)
+      let totalDist = 0;
+      for (let i = 1; i < raw.length; i++) {
+        totalDist += haversineKm(raw[i - 1].lat, raw[i - 1].lon, raw[i].lat, raw[i].lon);
+      }
+      const stepKm = Math.max(2, totalDist / 35);
+
+      const sampled = [];
+      let distKm = 0;
+      let elapsedHours = 0;
+      let lastSampleDist = 0;
+
+      for (let i = 0; i < raw.length; i++) {
+        const curr = raw[i];
+        if (i > 0) {
+          const prev = raw[i - 1];
+          const segKm = haversineKm(prev.lat, prev.lon, curr.lat, curr.lon);
+          const dEle = curr.ele - prev.ele;
+
+          // Temps de base + pénalité en montée vélo (~1h pour 900m D+)
+          const baseH = segKm / flatSpeedKmh;
+          const climbH = dEle > 1.5 ? dEle / 900 : 0;
+          const descentGainH = dEle < -1.5 ? Math.max(-baseH * 0.08, dEle / 2500) : 0;
+
+          distKm += segKm;
+          elapsedHours += Math.max(0, baseH + climbH + descentGainH);
+        }
+
+        if (i === 0 || i === raw.length - 1 || distKm - lastSampleDist >= stepKm) {
+          const eta = new Date(startDate.getTime() + elapsedHours * 3600 * 1000);
+          const next = raw[Math.min(i + 1, raw.length - 1)];
+          const prev = raw[Math.max(i - 1, 0)];
+          const brg =
+            i < raw.length - 1
+              ? bearingDeg(curr.lat, curr.lon, next.lat, next.lon)
+              : bearingDeg(prev.lat, prev.lon, curr.lat, curr.lon);
+
+          sampled.push({
+            lat: curr.lat,
+            lon: curr.lon,
+            ele: curr.ele,
+            distKm,
+            eta,
+            bearing: brg
+          });
+          lastSampleDist = distKm;
+        }
+      }
+      return sampled;
+    }
+
+    function findClosestHourIndex(hourlyTimes, targetDate) {
+      const targetMs = targetDate.getTime();
+      let bestIdx = 0;
+      let bestDiff = Infinity;
+      hourlyTimes.forEach((isoStr, idx) => {
+        const diff = Math.abs(new Date(isoStr).getTime() - targetMs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = idx;
+        }
+      });
+      return bestIdx;
+    }
+
+    async function runAnalysis() {
+      if (!lastGpxText) {
+        setStatus('Veuillez d\'abord sélectionner un fichier GPX.');
+        return;
+      }
+      const dtVal = document.getElementById('startDateTime').value;
+      const speed = parseFloat(document.getElementById('avgSpeed').value);
+      if (!dtVal || !Number.isFinite(speed) || speed <= 0) {
+        setStatus('Vérifiez la date de départ et la vitesse moyenne.');
+        return;
+      }
+
+      const startDate = new Date(dtVal);
+      const points = parseGpxSampled(lastGpxText, startDate, speed);
+      if (points.length === 0) {
+        setStatus('Aucun point de trace valide trouvé dans ce fichier GPX.');
+        return;
+      }
+
+      setStatus(`Récupération de la météo pour ${points.length} points...`);
+
+      const lats = points.map((p) => p.lat.toFixed(4)).join(',');
+      const lons = points.map((p) => p.lon.toFixed(4)).join(',');
+      const url =
+        `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}` +
+        `&hourly=temperature_2m,precipitation,wind_speed_10m,wind_direction_10m&timezone=auto`;
+
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`Erreur HTTP ${resp.status}`);
+        const json = await resp.json();
+        const list = Array.isArray(json) ? json : [json];
+
+        weatherData = points.map((pt, idx) => {
+          const h = (list[idx] || list[0]).hourly;
+          const tIdx = findClosestHourIndex(h.time, pt.eta);
+          return {
+            ...pt,
+            temp: h.temperature_2m[tIdx],
+            rain: h.precipitation[tIdx],
+            windSpeed: h.wind_speed_10m[tIdx],
+            windDir: h.wind_direction_10m[tIdx]
+          };
+        });
+
+        document.getElementById('resultCard').style.display = 'block';
+        document.getElementById('chartCard').style.display = 'block';
+
+        renderMap(weatherData);
+        renderChart(weatherData);
+        selectPoint(0);
+        setStatus(`Itinéraire analysé : ${weatherData[weatherData.length - 1].distKm.toFixed(1)} km.`);
+      } catch (err) {
+        setStatus(`Impossible de récupérer la météo : ${err.message}`);
+      }
+    }
+
+    function rainColor(mm) {
+      if (mm >= 2.0) return '#7e22ce';
+      if (mm > 0.1) return '#2563eb';
+      return '#16a34a';
+    }
+
+    function renderMap(data) {
+      if (!map) {
+        map = L.map('map');
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 18,
+          attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+        routeLayerGroup = L.layerGroup().addTo(map);
+      }
+
+      routeLayerGroup.clearLayers();
+      const bounds = [];
+
+      for (let i = 0; i < data.length - 1; i++) {
+        const a = data[i];
+        const b = data[i + 1];
+        const seg = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
+          color: rainColor(a.rain),
+          weight: 5
+        }).addTo(routeLayerGroup);
+        seg.on('click', () => selectPoint(i));
+        bounds.push([a.lat, a.lon], [b.lat, b.lon]);
+      }
+
+      data.forEach((pt, idx) => {
+        const wind = classifyWind(pt.windDir, pt.bearing);
+        // Sens réel du flux d'air = provenance + 180°
+        const flowDeg = (pt.windDir + 180) % 360;
+        const icon = L.divIcon({
+          className: '',
+          html: `<div style="transform: rotate(${flowDeg}deg); color:${wind.color}; font-size:20px; text-shadow:0 0 3px #fff;">↑</div>`,
+          iconSize: [20, 20],
+          iconAnchor: [10, 10]
+        });
+        const marker = L.marker([pt.lat, pt.lon], { icon }).addTo(routeLayerGroup);
+        marker.on('click', () => selectPoint(idx));
+      });
+
+      if (bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [20, 20] });
+      }
+    }
+
+    function renderChart(data) {
+      const ctx = document.getElementById('weatherChart').getContext('2d');
+      if (weatherChart) weatherChart.destroy();
+
+      weatherChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: data.map((d) => `${d.distKm.toFixed(1)} km`),
+          datasets: [
+            {
+              type: 'line',
+              label: 'Température (°C)',
+              data: data.map((d) => d.temp),
+              borderColor: '#ea580c',
+              backgroundColor: '#ea580c',
+              yAxisID: 'yTemp',
+              tension: 0.25
+            },
+            {
+              type: 'line',
+              label: 'Vent (km/h)',
+              data: data.map((d) => d.windSpeed),
+              borderColor: '#0284c7',
+              backgroundColor: '#0284c7',
+              yAxisID: 'yTemp',
+              borderDash: [4, 4],
+              tension: 0.25
+            },
+            {
+              type: 'bar',
+              label: 'Pluie (mm)',
+              data: data.map((d) => d.rain),
+              backgroundColor: 'rgba(37, 99, 235, 0.45)',
+              yAxisID: 'yRain'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, elements) => {
+            if (elements.length > 0) selectPoint(elements[0].index);
+          },
+          scales: {
+            yTemp: {
+              type: 'linear',
+              position: 'left',
+              title: { display: true, text: '°C / km/h' }
+            },
+            yRain: {
+              type: 'linear',
+              position: 'right',
+              beginAtZero: true,
+              grid: { drawOnChartArea: false },
+              title: { display: true, text: 'Pluie (mm)' }
+            }
+          }
+        }
+      });
+    }
+
+    function selectPoint(index) {
+      const pt = weatherData[index];
+      if (!pt) return;
+      const wind = classifyWind(pt.windDir, pt.bearing);
+      const heure = pt.eta.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+      document.getElementById('selectedPointTitle').textContent =
+        `Km ${pt.distKm.toFixed(1)} • Passage estimé : ${heure} (Alt. ${Math.round(pt.ele)} m)`;
+
+      document.getElementById('selectedPointBadges').innerHTML = `
+        <span class="badge">🌡️ ${pt.temp} °C</span>
+        <span class="badge">🌧️ ${pt.rain} mm</span>
+        <span class="badge" style="color:${wind.color};">💨 ${pt.windSpeed} km/h (${wind.label}, ${Math.round(pt.windDir)}°)</span>
+      `;
+
+      if (map) {
+        if (!highlightMarker) {
+          highlightMarker = L.circleMarker([pt.lat, pt.lon], {
+            radius: 9,
+            color: '#0f172a',
+            weight: 3,
+            fillColor: '#facc15',
+            fillOpacity: 1
+          }).addTo(map);
+        } else {
+          highlightMarker.setLatLng([pt.lat, pt.lon]);
+        }
+        map.panTo([pt.lat, pt.lon]);
+      }
+    }
+  </script>
+</body>
+</html>
